@@ -17,6 +17,7 @@ import '../services/routing_service.dart';
 import '../pages/customer_update_form.dart';
 import '../pages/capture_images_flow_page.dart';
 import 'branded_app_bar.dart';
+import 'osm_map_layer.dart';
 
 LocationSettings buildTrackingLocationSettings() {
   if (kIsWeb) {
@@ -111,6 +112,7 @@ class _CustomerInfoModalState extends State<CustomerInfoModal> with SingleTicker
   double? _routeDurationSeconds;
   Position? _lastRouteOrigin;
   DateTime? _lastRouteFetchAt;
+  bool _hasTileLoadError = false;
 
   bool get _hasCustomerLocation => widget.customer.latitude != null && widget.customer.longitude != null;
 
@@ -410,7 +412,7 @@ class _CustomerInfoModalState extends State<CustomerInfoModal> with SingleTicker
         _routePoints = route.points;
         _routeDistanceMeters = route.distanceMeters;
         _routeDurationSeconds = route.durationSeconds;
-        _routeProvider = route.provider;
+        _routeProvider = route.displaySource;
         _routeError = null;
       });
       _lastRouteOrigin = origin;
@@ -486,6 +488,12 @@ class _CustomerInfoModalState extends State<CustomerInfoModal> with SingleTicker
   Future<void> _refreshMapView() async {
     if (!_hasCustomerLocation) return;
 
+    if (_hasTileLoadError && mounted) {
+      setState(() {
+        _hasTileLoadError = false;
+      });
+    }
+
     if (_trackedPosition != null) {
       _centerMapOnTrackedPosition();
       await _fetchRoadRoute(origin: _trackedPosition!, force: true);
@@ -496,6 +504,36 @@ class _CustomerInfoModalState extends State<CustomerInfoModal> with SingleTicker
       if (!mounted) return;
       _mapController.move(_customerLatLng, 15.0);
     });
+  }
+
+  void _handleTileError(TileImage tile, Object error, StackTrace? stackTrace) {
+    if (!mounted || _hasTileLoadError) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _hasTileLoadError) return;
+      setState(() {
+        _hasTileLoadError = true;
+      });
+    });
+  }
+
+  Future<void> _openInExternalMaps() async {
+    if (!_hasCustomerLocation) return;
+    try {
+      final launched = await OsmMapStyle.openExternalGoogleMaps(
+        latitude: widget.customer.latitude!,
+        longitude: widget.customer.longitude!,
+      );
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to open external maps app or browser.')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to open external maps: $e')),
+      );
+    }
   }
 
   Future<void> _openFullScreenMap() async {
@@ -656,10 +694,7 @@ class _CustomerInfoModalState extends State<CustomerInfoModal> with SingleTicker
   @override
   Widget build(BuildContext context) {
     final isJoshiTheme = context.watch<AppCustomizationNotifier>().isJoshiAOTheme;
-    final tileUrlTemplate = isJoshiTheme
-        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png'
-        : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
-    const labelsUrlTemplate = 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png';
+    final useDarkMap = isJoshiTheme || Theme.of(context).brightness == Brightness.dark;
     final routeColor = isJoshiTheme
       ? const Color(0xFF47E6FF)
       : Theme.of(context).colorScheme.primary;
@@ -692,19 +727,13 @@ class _CustomerInfoModalState extends State<CustomerInfoModal> with SingleTicker
                         options: MapOptions(
                           initialCenter: _customerLatLng,
                           initialZoom: 15.0,
+                          backgroundColor: OsmMapStyle.mapBackgroundColor(useDarkMap),
                         ),
                         children: [
-                          TileLayer(
-                            urlTemplate: tileUrlTemplate,
-                            subdomains: const ['a', 'b', 'c', 'd'],
-                            userAgentPackageName: 'com.example.kenea_customers',
+                          OsmMapStyle.buildTileLayer(
+                            useDarkMap: useDarkMap,
+                            onTileError: _handleTileError,
                           ),
-                          if (isJoshiTheme)
-                            TileLayer(
-                              urlTemplate: labelsUrlTemplate,
-                              subdomains: const ['a', 'b', 'c', 'd'],
-                              userAgentPackageName: 'com.example.kenea_customers',
-                            ),
                           if (trackedLatLng != null)
                             PolylineLayer(
                               polylines: [
@@ -819,15 +848,71 @@ class _CustomerInfoModalState extends State<CustomerInfoModal> with SingleTicker
                       ),
                       Positioned(
                         bottom: 8,
+                        left: 8,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_hasTileLoadError)
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 4),
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withAlpha(155),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'Offline tiles unavailable',
+                                  style: TextStyle(color: Colors.amberAccent, fontSize: 10),
+                                ),
+                              ),
+                            const OsmAttributionBadge(),
+                          ],
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 8,
                         right: 8,
-                        child: Material(
-                          color: Colors.black.withAlpha(145),
-                          borderRadius: BorderRadius.circular(8),
-                          child: IconButton(
-                            onPressed: _openFullScreenMap,
-                            icon: const Icon(Icons.fullscreen, color: Colors.white),
-                            tooltip: 'Open Full Screen Map',
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Material(
+                              color: Colors.black.withAlpha(145),
+                              borderRadius: BorderRadius.circular(8),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: _openInExternalMaps,
+                                child: const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.open_in_new, color: Colors.white, size: 16),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'Open in Maps',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Material(
+                              color: Colors.black.withAlpha(145),
+                              borderRadius: BorderRadius.circular(8),
+                              child: IconButton(
+                                onPressed: _openFullScreenMap,
+                                icon: const Icon(Icons.fullscreen, color: Colors.white),
+                                tooltip: 'Open Full Screen Map',
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -1109,6 +1194,7 @@ class _FullScreenDirectionMapState extends State<_FullScreenDirectionMap> with S
   List<String> _liveRoadSuggestions = [];
   bool _isCameraFollowEnabled = true;
   bool _isNavigationViewEnabled = false;
+  bool _hasTileLoadError = false;
 
   @override
   void initState() {
@@ -1306,7 +1392,7 @@ class _FullScreenDirectionMapState extends State<_FullScreenDirectionMap> with S
         _liveRoutePoints = route.points;
         _liveDistanceMeters = route.distanceMeters ?? _liveDistanceMeters;
         _liveDurationSeconds = route.durationSeconds ?? _liveDurationSeconds;
-        _liveRouteProvider = route.provider;
+        _liveRouteProvider = route.displaySource;
         _liveRoadSuggestions = route.suggestions;
         _liveRouteError = null;
       });
@@ -1473,13 +1559,39 @@ class _FullScreenDirectionMapState extends State<_FullScreenDirectionMap> with S
     return labels[index];
   }
 
+  void _handleTileError(TileImage tile, Object error, StackTrace? stackTrace) {
+    if (!mounted || _hasTileLoadError) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _hasTileLoadError) return;
+      setState(() {
+        _hasTileLoadError = true;
+      });
+    });
+  }
+
+  Future<void> _openInExternalMaps() async {
+    try {
+      final launched = await OsmMapStyle.openExternalGoogleMaps(
+        latitude: widget.customerLatLng.latitude,
+        longitude: widget.customerLatLng.longitude,
+      );
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to open external maps app or browser.')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to open external maps: $e')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isJoshiTheme = context.watch<AppCustomizationNotifier>().isJoshiAOTheme;
-    final tileUrlTemplate = isJoshiTheme
-        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png'
-        : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
-    const labelsUrlTemplate = 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png';
+    final useDarkMap = isJoshiTheme || Theme.of(context).brightness == Brightness.dark;
     final routeColor = isJoshiTheme
       ? const Color(0xFF47E6FF)
       : Theme.of(context).colorScheme.primary;
@@ -1505,6 +1617,14 @@ class _FullScreenDirectionMapState extends State<_FullScreenDirectionMap> with S
       appBar: buildBrandedAppBar(
         context: context,
         title: const Text('Direction Map'),
+        actions: [
+          buildBrandedHeaderIconAction(
+            context: context,
+            icon: Icons.open_in_new,
+            onTap: _openInExternalMaps,
+            tooltip: 'Open in Google Maps',
+          ),
+        ],
       ),
       body: Stack(
         children: [
@@ -1513,20 +1633,14 @@ class _FullScreenDirectionMapState extends State<_FullScreenDirectionMap> with S
             options: MapOptions(
               initialCenter: trackedLatLng ?? customerLatLng,
               initialZoom: trackedLatLng == null ? 15.0 : 16.5,
+              backgroundColor: OsmMapStyle.mapBackgroundColor(useDarkMap),
               interactionOptions: InteractionOptions(flags: interactionFlags),
             ),
             children: [
-              TileLayer(
-                urlTemplate: tileUrlTemplate,
-                subdomains: const ['a', 'b', 'c', 'd'],
-                userAgentPackageName: 'com.example.kenea_customers',
+              OsmMapStyle.buildTileLayer(
+                useDarkMap: useDarkMap,
+                onTileError: _handleTileError,
               ),
-              if (isJoshiTheme)
-                TileLayer(
-                  urlTemplate: labelsUrlTemplate,
-                  subdomains: const ['a', 'b', 'c', 'd'],
-                  userAgentPackageName: 'com.example.kenea_customers',
-                ),
               if (linePoints.isNotEmpty)
                 PolylineLayer(
                   polylines: [
@@ -1712,6 +1826,30 @@ class _FullScreenDirectionMapState extends State<_FullScreenDirectionMap> with S
                 ),
               ),
             ),
+          Positioned(
+            left: 10,
+            bottom: _liveRoadSuggestions.isNotEmpty ? 74 : 16,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_hasTileLoadError)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withAlpha(155),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      'Offline tiles unavailable',
+                      style: TextStyle(color: Colors.amberAccent, fontSize: 10),
+                    ),
+                  ),
+                const OsmAttributionBadge(),
+              ],
+            ),
+          ),
           Positioned(
             right: 10,
             bottom: _liveRoadSuggestions.isNotEmpty ? 74 : 16,

@@ -9,5 +9,4 @@ class AppPrivateConfig {
   // Keep private endpoints/keys here while developing private builds.
   // Do not rely on client-side code for real secret protection.
   static const String backendBaseUrl = 'https://your-private-api.example.com';
-  static const String mapsApiKey = 'REPLACE_WITH_PRIVATE_KEY';
 }
